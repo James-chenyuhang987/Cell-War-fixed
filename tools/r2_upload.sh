@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# r2_upload.sh —— 把热更补丁与 manifest 传到 Cloudflare R2（Kevin 2026-12-14：桶 s2i2-hotupdate，公网 https://dl.s2i2.si/）
+# r2_upload.sh —— 把热更补丁、manifest 与安装包传到 Cloudflare R2（Kevin 2026-12-14：桶 s2i2-hotupdate，公网 https://dl.s2i2.si/）
 #
 # 用法（仓库根目录；平时由 tools/build_patch.sh 调，不用手跑）：
 #   tools/r2_upload.sh check                              # 只读：凭证能不能用、桶连不连得上
 #   tools/r2_upload.sh selftest                           # 传一个小文件 → 从公网读回 → 删掉（建好令牌后跑一次）
 #   tools/r2_upload.sh pck <dist/patch/patch-<版本号>.pck>  # 传补丁包；同名已经在 R2 上就拒绝
 #   tools/r2_upload.sh manifest <latest.json> <latest.json.sig>
+#   tools/r2_upload.sh download <dist/win/CellWar.exe | dist/mac/CellWar.zip>   # 官网下载按钮那份；由 mirror_release.sh 调
 #
 # **凭证只从环境变量读**，不进仓库、不写进任何文件：
 #   R2_ACCOUNT_ID         Cloudflare 账号 ID（S3 端点是 https://<它>.r2.cloudflarestorage.com）
@@ -25,6 +26,9 @@
 #   · 补丁包名带版本号、内容永不变 → Cache-Control: public, max-age=31536000, immutable。
 #     所以**同名绝不覆盖**：版本号只精确到分钟，同一分钟打两次会撞名，覆盖了边缘节点还会接着发旧字节
 #   · latest.json / .sig 地址固定、每次发补丁都变 → Cache-Control: no-cache；客户端另外带 ?t= 绕缓存。
+#   · 安装包（键 <前缀>download/CellWar.exe|zip）地址固定、每次发版覆盖 → Cache-Control: public, max-age=600。
+#     .exe / .zip 是 Cloudflare 默认会缓存的扩展名，大文件走边缘缓存才快（12-14 国内实测 12～13 MB/s）；
+#     代价是发版后各边缘节点最多 10 分钟还给旧包 —— 换不成「永不变」，因为官网按钮的地址不随版本变
 #     **别给 dl.s2i2.si 配「缓存时忽略查询串」的规则**，不然 ?t= 失效、玩家很久才看到新补丁
 # 顺序：包先上、从公网读回逐字节核对，manifest 和签名才上（两个紧挨着传；
 # 中间那一瞬客户端可能拿到新 manifest 配旧签名 → 验不过 → 本次跳过、下次启动就好，安全的那一边）。
@@ -66,11 +70,12 @@ s3() {   # s3 <方法> <键|?查询串> <响应体写到哪> [curl 其余参数�
 }
 
 ## 传一个文件。带上内容的 SHA-256（x-amz-content-sha256）：R2 收完会自己核，传坏了直接拒收
-put() {   # put <键> <本地文件> <Content-Type> <Cache-Control>
-	local key="$1" f="$2" resp code
+put() {   # put <键> <本地文件> <Content-Type> <Cache-Control> [curl 其余参数…]
+	local key="$1" f="$2" type="$3" cache="$4" resp code
+	shift 4
 	resp="$(mktemp)"
-	code="$(s3 PUT "$key" "$resp" -T "$f" -H "Content-Type: $3" -H "Cache-Control: $4" \
-		-H "x-amz-content-sha256: $(sha256 "$f")")" || true
+	code="$(s3 PUT "$key" "$resp" -T "$f" -H "Content-Type: $type" -H "Cache-Control: $cache" \
+		-H "x-amz-content-sha256: $(sha256 "$f")" "$@")" || true
 	if [ "$code" != "200" ]; then
 		cat "$resp" >&2; rm -f "$resp"
 		die "上传 ${key} 失败（HTTP ${code}）"
@@ -80,10 +85,10 @@ put() {   # put <键> <本地文件> <Content-Type> <Cache-Control>
 }
 
 ## 走客户端会走的那条路（公网域名、过 Cloudflare、带 ?t=）读回来，和本地逐字节比
-public_matches() {   # public_matches <公网地址> <本地文件>
+public_matches() {   # public_matches <公网地址> <本地文件> [超时秒，缺省 120]
 	local got rc=0
 	got="$(mktemp)"
-	curl -fsS --max-time 120 "$1?t=$(date +%s)" -o "$got" || rc=1
+	curl -fsS --max-time "${3:-120}" "$1?t=$(date +%s)" -o "$got" || rc=1
 	[ "$rc" = 0 ] && { cmp -s "$got" "$2" || rc=1; }
 	rm -f "$got"
 	return "$rc"
@@ -162,10 +167,36 @@ cmd_manifest() {
 	echo "  ✔ 公网读回一致：${BASE_URL}latest.json（+ .sig）"
 }
 
+## 官网「下载」按钮指的那两份安装包（2026-12-14 起官网主下载源）。和补丁包相反：地址固定、每次发版**覆盖**，
+## 所以缓存只给 10 分钟（见文件头「缓存口径」）。读回带 ?t=，绕过边缘缓存、核的是桶里那份
+cmd_download() {
+	local f="${1:?用法：tools/r2_upload.sh download <CellWar.exe|CellWar.zip>}" name type
+	name="$(basename "$f")"
+	[ -f "$f" ] || die "找不到 ${f}"
+	case "$name" in
+		CellWar.exe) type="application/octet-stream" ;;
+		CellWar.zip) type="application/zip" ;;
+		*) die "只传安装包 CellWar.exe / CellWar.zip：${name}" ;;
+	esac
+	need_creds
+	## 一百多 MB，上行慢的网络 300 秒不够（s3() 缺省的超时），这里放宽到半小时
+	put "${PREFIX}download/${name}" "$f" "$type" "public, max-age=600" --max-time 1800
+	## 读回一百多 MB，中途断一次很常见（12-14 头一回真传就撞上 SSL unexpected eof）。
+	## 包已经传好了（R2 收的时候核过 SHA-256），断了只重读、不重传
+	local i
+	for i in 1 2 3; do
+		public_matches "${BASE_URL}download/${name}" "$f" 900 \
+			&& { echo "  ✔ 公网读回一致：${BASE_URL}download/${name}"; return 0; }
+		echo "  ⚠ 第 ${i} 次读回失败或不一致" >&2
+	done
+	die "安装包传上去了，但从 ${BASE_URL}download/${name} 连读三次都不对 —— 查清楚之前别改官网"
+}
+
 case "${1:-}" in
 	check) cmd_check ;;
 	selftest) cmd_selftest ;;
 	pck) shift; cmd_pck "$@" ;;
 	manifest) shift; cmd_manifest "$@" ;;
-	*) die "用法：tools/r2_upload.sh check | selftest | pck <文件> | manifest <latest.json> <latest.json.sig>" ;;
+	download) shift; cmd_download "$@" ;;
+	*) die "用法：tools/r2_upload.sh check | selftest | pck <文件> | manifest <latest.json> <latest.json.sig> | download <CellWar.exe|CellWar.zip>" ;;
 esac

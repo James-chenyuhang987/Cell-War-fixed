@@ -13,7 +13,7 @@
 # 谁要谁问、也说不清哪个包对应哪次提交。放进 Release 之后，包和 commit 绑死。
 #
 # 2026-10-10 起代码仓库是私有的：这里发的那份只当存档，玩家打不开。发完接着调
-# tools/mirror_release.sh，把同两个包放到公开仓库 Kevinnb66699/Cell-War-Releases 和官网 /download/
+# tools/mirror_release.sh，把同两个包放到 R2（官网主按钮）、公开仓库 Kevinnb66699/Cell-War-Releases 和官网 /download/
 # —— 那一步断了就单独重跑它，不用（也不能）重跑本脚本。
 #
 # 发之前拦六件事，任一不满足直接退出 —— 这几条都是真踩过的坑：
@@ -207,8 +207,10 @@ if [ "$DRY" = "1" ]; then
 	exit 0
 fi
 command -v gh >/dev/null 2>&1 || die "没装 gh：装好并 gh auth login 之后再跑（登录那步要你自己来）"
+## 镜像那步要 R2 凭证：没加载的话存档发了、tag 占了，玩家那三处却发不出去 —— 发存档之前先核
+bash tools/r2_upload.sh check >/dev/null || die "R2 凭证不可用（先 set -a; . ~/.cellwar/r2.env; set +a）—— 还什么都没发"
 
 gh release create "$TAG" "$WIN" "$MAC" --title "$TAG" --notes "$NOTES"
 echo "✔ 已发布 $TAG（私有仓库，存档）"
 bash tools/mirror_release.sh "$TAG" \
-	|| die "私有仓库已发 $TAG，玩家下载那两处没发完：网络好了单独重跑 bash tools/mirror_release.sh $TAG"
+	|| die "私有仓库已发 $TAG，玩家下载那三处没发完：网络好了单独重跑 bash tools/mirror_release.sh $TAG"
