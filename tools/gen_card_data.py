@@ -23,13 +23,17 @@ CWTuning，`prd_crosscheck.py` 那套反向核对够不着它们。这是行为�
 """
 import os, re, io, sys
 
-## PRD 在仓库外，路径写死（两处工具同一个口径）。
 ## **OUT 必须跟着脚本自己走**：2026-09-19 踩过 —— 写死主仓库绝对路径的话，
 ## 在 git worktree 里跑 `--check` 校的是主仓库那一份、`gen` 改的也是主仓库那一份，
 ## 于是 worktree 里的改动既验不到也落不下，还顺手把别人的工作目录弄脏了。
-PRD = "D:/Projects/SpringSense/2026-2027/Cell War/Cell_War_玩法PRD.md"   ## 2026-09-11 起叫这个名
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(REPO, "game", "scripts", "core", "cw_card_data.gd")
+## PRD 在仓库外（2026-09-11 起叫这个名），和 prd_crosscheck.py 同一个口径：先找「仓库的上一级」，
+## 找不到再退到 Windows 时期写死的那份。2026-12-14 P8 发版时在 Mac 上撞上：原来只有写死的 D:/ 路径，
+## 发版守卫（publish_release.sh 跑本脚本 --check）直接红
+PRD = os.path.join(os.path.dirname(REPO), "Cell_War_玩法PRD.md")
+if not os.path.exists(PRD):
+    PRD = "D:/Projects/SpringSense/2026-2027/Cell War/Cell_War_玩法PRD.md"
 
 L = [l.rstrip() for l in io.open(PRD, encoding="utf-8")]
 clean = lambda s: s.replace("\\", "").strip()
