@@ -10,8 +10,13 @@
 # game/tests/build_patch.gd 用 PCKPacker 按 res:// 路径打包 →
 # 连 manifest 一起放到 dist/patch/，并打印怎么上传。
 #
-# **全自动**：打包 → 签 manifest → scp 到自家服务器。跑完就生效，不用再手工上传。
-# 正因为跑完就生效，`DRY=1` 存在：打包、跨基线闸、签名全都真跑一遍，只把两次 scp 跳掉。
+# **全自动**：打包 → 签 manifest → 传到 Cloudflare R2（tools/r2_upload.sh）→ 站在客户端的位置回读验一遍
+# （tools/check_feed.sh）。跑完就生效，不用再手工上传。
+# 正因为跑完就生效，`DRY=1` 存在：打包、跨基线闸、签名全都真跑一遍，只把上传与回读跳掉。
+#
+# **地址在 game/scripts/boot.gd 的 UPDATE_BASE**（2026-12-14 起 https://dl.s2i2.si/cellwar/），这里只读不写；
+# R2 凭证从环境变量读（见 tools/r2_upload.sh 开头）。旧的自家服务器（scp 到 cellwar:/var/www/cellwar/）
+# 只给 09-19-4 及更早的客户端用，那条线在 hotfix 分支上打，不走这一版脚本。
 # 想先看看「包多大、闸过不过、manifest 长什么样」时用它 ——
 # 这条流水线第一次真发东西是 2026-09-10，之前从没上过线，值得先空跑一次。
 #
@@ -48,6 +53,10 @@ die() { echo "✘ $1" >&2; exit 1; }
 git fetch -q --tags origin 2>/dev/null || true
 git rev-parse -q --verify "$BASE^{commit}" >/dev/null || die "找不到 ${BASE}（发版 tag 见 git tag -l 'client-*'）"
 [ -x "$GODOT" ] || die "找不到 Godot：${GODOT}（用 GODOT=... 指定）"
+# 真发之前先确认 R2 凭证能用 —— 别等打包、探针跑完几分钟才发现传不上去
+if [ "$DRY" != "1" ]; then
+	bash tools/r2_upload.sh check || die "R2 传不了（见上面），什么都没打、线上没有变化"
+fi
 
 # 只要 game/ 下**还存在**的文件；tests/ 不进客户端包，删掉的文件补丁也表达不了。
 # .import / .uid 是编辑器的簿记，进不进包都一样，别让补丁白白变大。
@@ -133,7 +142,7 @@ mkdir -p "$OUTDIR"
 # 挂上刚打好的补丁，把探针里的补丁号读回来。读到才算数。
 # 慢一分钟，换的是「热更能不能信」这件事有人真的验过。
 PROBE_DIR="$(mktemp -d)"
-cleanup() { rm -f "$CLASSES" "${LIVE_JSON:-}" "${LIVE_SIG:-}"; git worktree remove --force "$PROBE_DIR/wt" 2>/dev/null || true; rm -rf "$PROBE_DIR"; git worktree prune; }
+cleanup() { rm -f "$CLASSES"; git worktree remove --force "$PROBE_DIR/wt" 2>/dev/null || true; rm -rf "$PROBE_DIR"; git worktree prune; }
 trap cleanup EXIT
 echo
 echo "验一遍「装上之后代码真的换了」——照 $BASE 的树导一个包 …"
@@ -168,22 +177,26 @@ MIN_BASE="$(grep -oE '^const BASE_BUILD := [0-9]+' game/scripts/patch_state.gd |
 # notes = 最近一次提交的标题，**按 JSON 转义**（反斜杠、双引号）—— 不转义的话说明里一个引号就写坏 manifest
 NOTES="$(git log -1 --format=%s | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 SHA="$(sha256sum "$OUT" | cut -d' ' -f1)"
-# 补丁包放**自家服务器**（Kevin 2026-09-09：国内比 GitHub 快一个量级）。
-# 明文 HTTP 没关系：完整性由下面写进 manifest 的 SHA-256 保证，
-# 客户端挂载前必校验 —— 中间人改一个字节就装不上。见 boot.gd 文件头「两段路」。
-HOST="http://124.221.78.13/cellwar"
+# 补丁包放 **Cloudflare R2**（Kevin 2026-12-14：桶 s2i2-hotupdate，域名 dl.s2i2.si）。
+# 地址从 boot.gd 的 UPDATE_BASE 读 —— 写进 manifest 的下载地址必须落在客户端的白名单里，
+# 两边各写一份的话改一边漏一边，每个补丁都会被 decide() 静默跳过（护栏 t_hot_patch 核这条）。
+# 完整性照旧靠 manifest 里的 SHA-256：客户端挂载前必校验，中间谁改了一个字节都装不上。
+BASE_URL="$(tr -d '\r' < game/scripts/boot.gd | sed -nE 's/^const UPDATE_BASE := "([^"]+)"$/\1/p')"
+case "$BASE_URL" in
+	https://*/*/) ;;
+	*) die "读不出 game/scripts/boot.gd 的 UPDATE_BASE（要 https:// 开头、/ 结尾）：'${BASE_URL}'" ;;
+esac
 if [ "$DRY" = "1" ]; then
 	echo "补丁包已打好（DRY=1，没上传）：${OUT}（$(du -h "$OUT" | cut -f1)）"
 else
-	echo "上传补丁包到服务器 …"
-	scp -o BatchMode=yes -o ConnectTimeout=15 "$OUT" cellwar:/var/www/cellwar/ >/dev/null
-	echo "  http://124.221.78.13/cellwar/$(basename "$OUT")"
+	echo "上传补丁包到 R2 …"
+	bash tools/r2_upload.sh pck "$OUT" || die "补丁包没传上去（见上面）。manifest 还没动，线上没有变化"
 fi
 cat > "$OUTDIR/latest.json" <<JSON
 {
   "build": $BUILD,
   "min_base": $MIN_BASE,
-  "pck": "$HOST/$(basename "$OUT")",
+  "pck": "${BASE_URL}$(basename "$OUT")",
   "sha256": "$SHA",
   "notes": "$NOTES"
 }
@@ -210,28 +223,21 @@ if [ "$DRY" = "1" ]; then
 	echo "   去掉 DRY=1 再跑一遍就是真发。"
 	exit 0
 fi
-scp -o BatchMode=yes -o ConnectTimeout=15 	"$OUTDIR/latest.json" "$OUTDIR/latest.json.sig" cellwar:/var/www/cellwar/ >/dev/null
+echo
+echo "上传 manifest 与签名到 R2 …"
+bash tools/r2_upload.sh manifest "$OUTDIR/latest.json" "$OUTDIR/latest.json.sig" \
+	|| die "manifest 没传完整（见上面）。补丁包已经在 R2 上，但没有 manifest 指它，玩家收不到 —— 查清楚再重传"
 
-# 回读**线上那份**，走一遍客户端的判定。
-# 「文件传上去了」离「玩家会装」还差得远：验签不过 / 地址不在白名单 /
-# min_base 写错，客户端一律**安静地当没看见**（boot.gd 纪律 ②）——
-# 中间的失败一声不响。所以发完自己验，别留一个「要靠人记得跑」的检查。
-LIVE_JSON="$(mktemp)"
-LIVE_SIG="$(mktemp)"
-# **不要在这儿再 trap 一次** —— 那会顶掉上面带 worktree 清理的那个 cleanup，
-# 留下一个 git worktree 不删（下次跑 build_patch.sh 就会撞上「路径已存在」）。
-# cleanup 里已经把这两个临时文件算进去了。
+# 回读**线上那份**，站在客户端的位置走一遍：取 boot.gd 的 MANIFEST（就是玩家请求的那个地址）、
+# 跑六条判定、按 manifest 下补丁包核 SHA-256。「文件传上去了」离「玩家会装」还差得远：
+# 验签不过 / 地址不在白名单 / min_base 写错，客户端一律**安静地当没看见**（boot.gd 纪律 ②）。
+# 所以发完自己验，别留一个「要靠人记得跑」的检查。
 echo
 echo "回读线上那份，按客户端的走法验一遍 …"
-STAMP="$(date +%s)"
-curl -fsS --max-time 30 "$HOST/latest.json?t=$STAMP" -o "$LIVE_JSON" || die "回读 latest.json 失败"
-curl -fsS --max-time 30 "$HOST/latest.json.sig?t=$STAMP" -o "$LIVE_SIG" || die "回读 latest.json.sig 失败"
-if ! "$GODOT" --headless --path game --script res://tests/patch_live.gd -- "$LIVE_JSON" "$LIVE_SIG" "$MIN_BASE"; then
-	die "线上那份客户端不认（哪一条不对看上面）。
-   包已经在服务器上了，但玩家收不到 —— 查清楚再告诉人。"
-fi
+GODOT="$GODOT" bash tools/check_feed.sh || die "线上那份客户端不认（哪一条不对看上面）。
+   文件已经在 R2 上了，但玩家收不到 —— 查清楚再告诉人。"
 
 echo
 echo "✔ 全部就位，客户端下次启动就能收到："
-echo "   $HOST/$(basename "$OUT")"
-echo "   $HOST/latest.json（+ .sig）"
+echo "   ${BASE_URL}$(basename "$OUT")"
+echo "   ${BASE_URL}latest.json（+ .sig）"

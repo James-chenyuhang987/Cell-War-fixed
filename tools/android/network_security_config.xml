@@ -15,7 +15,10 @@
   比导出预设那种全局开关（整个 app 对所有主机裸奔）干净得多 ——
   Godot 4.5 根本没有那个开关，这也正是非走 Gradle 自定义构建不可的原因。
 
-  服务器换地址时**这里和 boot.gd 的 SELF_HOST 要一起改**，漏一个就是静默收不到补丁。
+  服务器换地址时**这里和 boot.gd 的 UPDATE_BASE 要一起看**，漏一个就是静默收不到补丁。
+  **2026-12-14 起热更走 https://dl.s2i2.si/cellwar/（Cloudflare R2），不需要明文例外**；
+  反馈口也早已是 https。这条例外只对上一代（09-19-4 及更早）的老地址有意义，安卓包从没发过，
+  下次真做安卓包时可以整份删掉、连同 setup_android_build.py 里引用它的那一句。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />

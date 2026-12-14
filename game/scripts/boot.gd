@@ -40,13 +40,18 @@ extends Node
 ## 查的时候四个站已经死了两个，剩一个 10 天后到期。热更不该因为谁忘了续证就静默失效，
 ## 而签名给的保证比 TLS 更贴题（要的是真伪不是保密）。
 ##
-## **2026-09-19 改成 https 域名**（全量发版还账，见下面 `SELF_HOST`）。信任锚一个字没变 ——
+## **2026-09-19 改成 https 域名**（全量发版还账）。信任锚一个字没变 ——
 ## 仍然是烧在包里的那把公钥；换地址只为网页版不再被当混合内容拦掉。
 ## 代价写在这儿：**热更这条链从此吃证书** —— 证书死了 = manifest 取不到 = 静默不更新。
 ## （四个站 09-14 起全是 Let's Encrypt + certbot 自动续，`certbot renew --dry-run` 过。）
 ##
+## **2026-12-14 迁到 Cloudflare R2**（Kevin：桶 s2i2-hotupdate，域名 dl.s2i2.si，见下面 `UPDATE_BASE`）。
+## 信任锚照旧是那把公钥，R2 与 Cloudflare 只管搬字节：被改过的 manifest 验不过签名，被换过的补丁包
+## 对不上 SHA-256，一律当没看见。证书由 Cloudflare 管。旧的自家服务器还在给这一版**之前**的客户端
+## 发补丁 —— 它们的启动器写死了旧地址、热更改不了，要等玩家都换上这一版才停。
+##
 ## 四条纪律，缺一条整套就不成立：
-## ① **地址写死在常量里**（`MANIFEST` / `PCK_HOSTS`），不许来自配置文件或命令行，
+## ① **地址写死在常量里**（`UPDATE_BASE` 一处，`MANIFEST` / `PCK_HOSTS` 由它拼），不许来自配置文件或命令行，
 ##    manifest 里给的下载地址也要再过一遍 `PCK_HOSTS`。
 ## ② **manifest 验不过签名一律当没看见** —— 宁可收不到更新，也不装来路不明的代码。
 ## ③ **挂载前必校验补丁包的 SHA-256**，对不上就当它被换过。
@@ -57,25 +62,25 @@ const MAIN_SCENE := "res://scenes/Main.tscn"
 
 ## ⚠ 全部写死。真伪靠签名不靠传输层 —— manifest 有 RSA 签名，补丁包有 manifest 里的 SHA-256。
 ##
-## **2026-09-19 全量发版还账**：从明文 IP 改成 https 域名。网页版必须跑在 https 页面上，
-## 而 https 页面发出的 http 请求会被浏览器当**混合内容**拦掉、并把整页标成「不安全」
-## （上线当天 Kevin 第一句话就是这个）。09-15 只能先在**发版侧**顶一个注入 index.html 的
-## 猴补丁改写地址（`tools/web/same_origin_shim.js`），因为改这一行就必须全量发版：
-## 本文件读在挂载补丁之前，热更不了它。这一版改到位，shim 已删。
-## 出处：`tools/publish_release.sh` 的挂账提醒、`docs/网页导出.md` §①。
-const SELF_HOST := "https://cellwar.jiling.chat/cellwar/"
-const MANIFEST := SELF_HOST + "latest.json"
+## **热更下载站，整个项目唯一的一处**（Kevin 2026-12-14：迁到 Cloudflare R2，桶 s2i2-hotupdate，
+## 域名 dl.s2i2.si，一个项目一个目录）。manifest、签名、补丁包白名单都从它拼；`tools/build_patch.sh`、
+## `tools/r2_upload.sh`、`tools/check_feed.sh` 也从这一行读地址，不各写一份（护栏 `t_hot_patch` 对账）。
+## **必须以 `/` 结尾**：白名单按前缀比，少了尾斜杠，同一个桶里的 `cellwar-x/` 也会被放行。
+## **只能是这里的常量**（纪律 ①）：不许来自 override.cfg、user:// 下的配置、命令行或环境变量 ——
+## 能改那些东西的人就能让启动器去别处取。也因此改它**必须全量发版**：本文件读在挂载补丁之前。
+##
+## 来历：09-09 起是自家服务器的明文 IP；09-19 全量发版改成 https 域名 `https://cellwar.jiling.chat/cellwar/`
+## （网页版必须跑在 https 页面上，http 请求会被当混合内容拦掉）；12-14 改成这里。
+const UPDATE_BASE := "https://dl.s2i2.si/cellwar/"
+const MANIFEST := UPDATE_BASE + "latest.json"
 const MANIFEST_SIG := MANIFEST + ".sig"
 ## 补丁包允许来自哪儿。manifest 里给的地址必须落在其中之一 ——
 ## 就算私钥泄漏了，攻击者也只能从这几个前缀发东西，多一道门槛。
 ##
-## ⚠ **第二条是明文的老地址，故意留着**：`tools/build_patch.sh` 写进 manifest 的下载地址
-## 仍然是 `http://124.221.78.13/cellwar/…`，而补丁包走明文本来就是有意的（完整性靠
-## manifest 里那个 SHA-256，见文件头「两段路」；混合内容只是**网页**的事，
-## 而网页版从 2026-09-19 起根本不查更新，见 `_ready`）。
-## 去掉这一条而不同时改打包器，后果是**每个补丁都被 `decide()` 静默跳过**——
-## 下载不发生、不报错、没人会发现。护栏 `t_hot_patch` 直接读 build_patch.sh 的 HOST 核这条。
-const PCK_HOSTS := [SELF_HOST, "http://124.221.78.13/cellwar/"]
+## 第二条是旧的自家服务器（Kevin 2026-12-14：保留）：R2 那边出问题时，可以在 R2 的 manifest 里
+## 把补丁包指回旧服务器，不必为此再发一次全量包。明文 IP 那条（`http://124.221.78.13/cellwar/`）
+## 这一版起不再放行：这一代的补丁都由 `tools/build_patch.sh` 传到 R2，manifest 里写的就是 `UPDATE_BASE`。
+const PCK_HOSTS := [UPDATE_BASE, "https://cellwar.jiling.chat/cellwar/"]
 ## 查更新最多等这么久。**查不到就照原样进游戏** —— 联网是锦上添花，
 ## 不该让一个断网的人打不开单机（Kevin 的队友常在手机热点下玩）。
 ## 2026-09-13 随两个门槛一起从 6 抬到 10：护栏钉着「补丁包的超时不短于查更新的总预算」，
@@ -173,8 +178,16 @@ static func decide(m: Dictionary, installed: int, blocked: int, base: int) -> Di
 	## 拦错了 = 热更整个系统看着在跑、其实一个补丁都收不到（2026-09-09 真踩过：
 	## 基线放在 .txt 里没进导出包，线上读出来是 0，每次都判「太老」）；
 	## 放行错了 = 装上一个不合适的补丁，而那有 SHA 校验、启动证明期与拉黑名单兜着。
-	if base > 0 and int(m.get("min_base", 0)) > base:
+	var min_base := int(m.get("min_base", 0))
+	if base > 0 and min_base > base:
 		return { "act": "too_old", "url": "", "sha": "", "build": build }
+	## **补丁是给更老的基线打的 = 不是给我的**（2026-12-14 迁 R2 时查出来的口子）：上面只拦了
+	## 「min_base 比我新」。反过来，旧一代客户端那条补丁线（hotfix 分支，min_base 是旧基线）只要
+	## build 比我的基线大，下面每一条都拦不住，会一路走到 install，把旧树的文件盖到新包上。
+	## 新旧两代的 manifest 本来就分开放（这一代在 R2、上一代在旧服务器），这一条防的是哪天放错地方。
+	## `min_base <= 0`（读不出）照旧放行，理由同上面的 `base <= 0`
+	if base > 0 and min_base > 0 and min_base < base:
+		return skip
 	## **补丁比我的基线还老 = 它那点东西早就烧在包里了**，装了只会把包里更新的文件盖回旧的。
 	##
 	## 从前碰不到这一档，因为顺序一直是「先发版、再往上打补丁」，`build` 天然大于 `base`。
@@ -200,9 +213,17 @@ static func pinned(url: String) -> bool:
 	if url == MANIFEST_SIG or url.begins_with(MANIFEST_SIG + "?"):
 		return true
 	for h in PCK_HOSTS:
-		if url.begins_with(h):
+		if url.begins_with(h) and _plain_tail(url.substr(h.length())):
 			return true
 	return false
+
+
+## 前缀后面那一段不许带「往上走」的写法。前缀是**桶里的一个目录**（R2 一个桶放好几个项目），
+## `cellwar/../别的项目/x.pck` 按字符串比是落在前缀底下的，到了服务器那头却是别人的目录。
+## 补丁包名只会是 `patch-<数字>.pck`，这几样字符正常情况下一个都不会出现
+static func _plain_tail(tail: String) -> bool:
+	var low := tail.to_lower()
+	return not (low.contains("..") or low.contains("%2e") or low.contains("\\") or low.contains("%5c"))
 
 
 ## 返回**查完之后**要给玩家看的话；空串 = 没事发生（那就别多停一屏，直接进游戏）。

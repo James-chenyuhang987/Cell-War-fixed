@@ -5728,7 +5728,6 @@ func t_hot_patch() -> void:
 		check(not Packer._reject([[f, ProjectSettings.globalize_path(f)]], full).is_empty(),
 			"%s 永远打不进补丁" % f)
 
-	var bp := FileAccess.get_file_as_string("res://../tools/build_patch.sh")
 
 	## SHA-256 拿一个已知答案的空串对：补丁是可执行代码，指纹算错等于护栏形同虚设
 	var tmp := "user://_t_hot_probe.bin"
@@ -5853,8 +5852,19 @@ func t_hot_patch() -> void:
 		"补丁号 = 我的基线号 → 那点东西已经烧在包里了，不装")
 	check(Boot.decide(good, 0, 0, 300)["act"] == "skip",
 		"补丁比我的基线还老 → 不装（不然新客户端会被旧补丁盖回去）")
-	check(Boot.decide(good, 0, 0, 150)["act"] == "install",
-		"补丁比基线新 → 照装（正常那一档，别把它一起拦掉）")
+	var same_base: Dictionary = good.duplicate()
+	same_base["min_base"] = 150
+	check(Boot.decide(same_base, 0, 0, 150)["act"] == "install",
+		"补丁比基线新、就是照这一档基线打的 → 照装（正常那一档，别把它一起拦掉）")
+	## **照更老的基线打的补丁 → 不装**（2026-12-14 迁 R2 时补的一档）：上面只拦「min_base 比我新」。
+	## 上一代客户端那条补丁线（hotfix 分支，min_base 是旧基线）只要补丁号比我的基线大，从前会一路走到 install，
+	## 把旧树的文件盖到新包上。新旧两代的 manifest 本来分开放（R2 / 旧服务器），这一条防的是哪天放错地方
+	check(Boot.decide(good, 0, 0, 150)["act"] == "skip",
+		"补丁是照更老的基线打的（min_base 100 < 我的 150）→ 不装，哪怕补丁号比我的基线大")
+	var no_min: Dictionary = good.duplicate()
+	no_min.erase("min_base")
+	check(Boot.decide(no_min, 0, 0, 150)["act"] == "install",
+		"manifest 没写 min_base（读不出）→ 照旧放行（同「基线读不出放行」的理由）")
 
 	## ---- 断网时的启动兜底（Kevin 2026-09-10）----
 	## 起因：「玩家断网连不上服务器、一直黑屏，会不会最后进不了游戏？」
@@ -5895,20 +5905,53 @@ func t_hot_patch() -> void:
 	evil["pck"] = "https://cellwar.jiling.chat.evil.com/cellwar/p.pck"
 	check(Boot.decide(evil, 100, 0, 100)["act"] == "skip",
 		"前缀只是**看着像**（域名后面接了别的）→ 拒绝")
-	## **2026-09-19 全量发版还账**：默认前缀从明文 IP 改成 https 域名 —— 网页版是 https 页面，
-	## 发 http 请求会被当混合内容拦掉、还把整页标「不安全」（此前靠 deploy_web.sh 注入一个
-	## 猴补丁在发版侧改写地址，那个 shim 这一版删了）。
-	check(Boot.PCK_HOSTS[0].begins_with("https://cellwar.jiling.chat/"),
-		"补丁包默认走自家服务器的 https 域名")
-	## 而**明文的老地址仍然放行**：`tools/build_patch.sh` 写进 manifest 的下载地址还是它，
-	## 补丁包走明文本来就是有意的（完整性靠 manifest 里的 SHA-256，不靠传输层）。
-	## 两处地址一个在 .sh 里、一个在 boot.gd 里，**改一边漏一边的后果是每个补丁都被
-	## `decide()` 静默跳过** —— 不下载、不报错、没人发现。所以直接拿打包器那份 HOST 来核。
-	if bp != "":
-		var at_host: int = bp.find("\nHOST=\"")
-		var pck_host := bp.substr(at_host + 7, bp.find("\"", at_host + 7) - at_host - 7)
-		check(at_host > 0 and Boot.pinned(pck_host + "/patch-1.pck"),
-			"build_patch.sh 发的下载地址（%s）过得了 boot.gd 的 pinned()" % pck_host)
+	## **2026-12-14 热更迁到 Cloudflare R2**（Kevin：桶 s2i2-hotupdate，域名 dl.s2i2.si，一个项目一个目录）。
+	## 地址只有 boot.gd 的 UPDATE_BASE 一处：manifest、签名、白名单第一条都从它拼
+	check(Boot.UPDATE_BASE == "https://dl.s2i2.si/cellwar/" and Boot.MANIFEST == Boot.UPDATE_BASE + "latest.json"
+			and Boot.MANIFEST_SIG == Boot.MANIFEST + ".sig" and Boot.PCK_HOSTS[0] == Boot.UPDATE_BASE,
+		"热更地址只有 UPDATE_BASE 一处（manifest / 签名 / 补丁包白名单都从它拼）")
+	## 白名单第二条是旧的自家服务器（Kevin 12-14：保留，R2 出事时 manifest 可以把包指回去）；
+	## 明文 IP 那条不再放行；每一条都得是 https、以 / 结尾 —— 少了尾斜杠，同一个桶里的隔壁目录也会被放行
+	var hosts_ok: bool = Boot.PCK_HOSTS.has("https://cellwar.jiling.chat/cellwar/")
+	for h in Boot.PCK_HOSTS:
+		hosts_ok = hosts_ok and String(h).begins_with("https://") and String(h).ends_with("/")
+	check(hosts_ok, "白名单 = R2 + 旧服务器的 https 前缀，全是 https、全以 / 结尾（%s）" % str(Boot.PCK_HOSTS))
+	check(Boot.pinned("https://cellwar.jiling.chat/cellwar/patch-1.pck")
+			and not Boot.pinned("http://124.221.78.13/cellwar/patch-1.pck"),
+		"旧服务器的 https 前缀仍放行（R2 出事时的退路），明文 IP 不再放行")
+	## R2 一个桶放好几个项目，前缀只是**桶里的一个目录** —— 按字符串看像、实际指到别处的一律拦
+	var fakes_passed: Array = []
+	for fake in ["https://dl.s2i2.si.evil.com/cellwar/p.pck", "https://dl.s2i2.si/other/p.pck",
+			"https://dl.s2i2.si/cellwar-x/p.pck", "https://dl.s2i2.si/cellwar/../other/p.pck",
+			"https://dl.s2i2.si/cellwar/%2E%2E/other/p.pck", "https://dl.s2i2.si/cellwar/..%5Cother/p.pck"]:
+		if Boot.pinned(fake):
+			fakes_passed.append(fake)
+	check(fakes_passed.is_empty() and Boot.pinned(Boot.UPDATE_BASE + "patch-202612140000.pck"),
+		"同桶隔壁目录 / 仿冒域名 / 带 .. 的路径都拦，正常的补丁包地址放行%s"
+			% ("" if fakes_passed.is_empty() else "（漏放：%s）" % str(fakes_passed)))
+	## 打包器与客户端**只有一份地址**：build_patch.sh / r2_upload.sh / check_feed.sh 都从 boot.gd 的
+	## UPDATE_BASE 那一行用 sed 抠，自己不写地址。两边各写一份的话改一边漏一边，每个补丁都被
+	## `decide()` 静默跳过 —— 不下载、不报错、没人发现。脚本读不到就**红**（上一版是 `if bp != ""`，
+	## 文件挪走了整条静默不测）
+	var base_re := RegEx.create_from_string("^const UPDATE_BASE := \"(https://[^\"]+/)\"$")
+	var base_hits: Array = []
+	for line in FileAccess.get_file_as_string("res://scripts/boot.gd").split("\n"):
+		var hit := base_re.search(line.strip_edges(false, true))
+		if hit != null:
+			base_hits.append(hit.get_string(1))
+	check(base_hits == [Boot.UPDATE_BASE],
+		"boot.gd 里恰好一行 `const UPDATE_BASE := \"https://…/\"`、行尾不带注释（三个脚本 sed 抠的就是它；实测 %s）" % str(base_hits))
+	for sh in ["build_patch.sh", "r2_upload.sh", "check_feed.sh"]:
+		var src := FileAccess.get_file_as_string("res://../tools/" + sh)
+		var literal: Array = []
+		for line in src.split("\n"):
+			var code := line.strip_edges()
+			if not code.begins_with("#") and (code.contains("dl.s2i2.si") or code.contains("jiling.chat")
+					or code.contains("124.221.78.13")):
+				literal.append(code)
+		check(src.contains("UPDATE_BASE") and literal.is_empty(),
+			"tools/%s 从 boot.gd 的 UPDATE_BASE 读地址、代码里不写死（%d 字节%s）"
+				% [sh, src.length(), "" if literal.is_empty() else "；写死的：" + str(literal)])
 	check(Boot.decide(good.duplicate(), 100, 0, 100)["act"] == "install",
 		"自家服务器的地址接受")
 	for bad_sha in ["", "abc", "z".repeat(64), "a".repeat(63)]:
