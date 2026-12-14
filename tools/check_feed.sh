@@ -4,6 +4,7 @@
 # 用法（仓库根目录）：
 #   tools/check_feed.sh                   # 验本树启动器读的那份 manifest
 #   tools/check_feed.sh <manifest 地址>    # 验别的地址
+#   EXPECT=dist/patch/latest.json tools/check_feed.sh   # 另外核线上那份（连同 .sig）就是本地这一份
 #
 # 走的步子和客户端一样：
 #   1. 取 manifest 与签名（带 ?t= 绕缓存）；
@@ -37,6 +38,14 @@ STAMP="$(date +%s)"
 echo "取 ${MANIFEST}（本树基线 ${MIN_BASE}）…"
 curl -fsS --max-time 30 "$MANIFEST?t=$STAMP" -o "$TMP/latest.json" || die "取不到 manifest：${MANIFEST}"
 curl -fsS --max-time 30 "$MANIFEST.sig?t=$STAMP" -o "$TMP/latest.json.sig" || die "取不到签名：${MANIFEST}.sig"
+## build_patch.sh 发完调它时传 EXPECT=<刚传上去的 latest.json>：线上那份必须就是它（连同 .sig）。
+## 不核的话，上传落到了别处（ssh 别名指错机器 / nginx 换了 root / 中间有缓存），读回来的是上一份、
+## 照样合法的 manifest —— 六条全过、报「全部就位」，玩家其实收不到新补丁
+if [ -n "${EXPECT:-}" ]; then
+	cmp -s "$TMP/latest.json" "$EXPECT" && cmp -s "$TMP/latest.json.sig" "$EXPECT.sig" \
+		|| die "线上那份不是刚传上去的这一份（${MANIFEST} ≠ ${EXPECT}）—— 上传落到别处了，或者中间有缓存"
+	echo "  线上 manifest 与签名就是刚传的这一份"
+fi
 "$GODOT" --headless --path game --script res://tests/patch_live.gd -- "$TMP/latest.json" "$TMP/latest.json.sig" "$MIN_BASE" \
 	|| die "这一代客户端不认这份 manifest（哪一条不对看上面）—— 玩家收不到这个补丁"
 

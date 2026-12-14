@@ -102,7 +102,7 @@ cmd_check() {
 
 cmd_selftest() {
 	need_creds
-	local f key url resp code hdr
+	local f key url resp code hdr ok=1
 	f="$(mktemp)"
 	echo "cellwar r2 selftest $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f"
 	key="${PREFIX}_selftest/$(date +%s).txt"
@@ -113,6 +113,7 @@ cmd_selftest() {
 	else
 		echo "✘ 公网读不回来或内容不一致：${url}" >&2
 		echo "  （自定义域 ${HOST_AND_PATH%%/*} 有没有接到 ${BUCKET}？公共访问开了没有？）" >&2
+		ok=0
 	fi
 	hdr="$(curl -sSI --max-time 30 "$url?t=$(date +%s)" | tr -d '\r' | grep -iE '^(content-type|cache-control|cf-cache-status):' || true)"
 	echo "  响应头：${hdr//$'\n'/ | }"
@@ -121,6 +122,8 @@ cmd_selftest() {
 	rm -f "$resp" "$f"
 	[ "$code" = "204" ] || [ "$code" = "200" ] || die "测试文件删不掉（HTTP ${code}）：去后台手动删 ${key}"
 	echo "  ✕ ${key}（已删）"
+	## 读不回来也要先把测试文件删掉，再按失败退出 —— 别让「一次验完」的验收步骤带着红字退 0
+	[ "$ok" = 1 ] || die "selftest 没过：能写进桶，但公网读不回来（见上面）"
 }
 
 cmd_pck() {

@@ -5848,10 +5848,19 @@ func t_hot_patch() -> void:
 	## 那天第一次反过来 —— 热更发出去当天又发了一版完整客户端，
 	## 新客户端一启动就会去装那个更老的补丁，把这一版新加的文件盖回旧的。
 	## 光靠上面那条 `build <= installed` 拦不住：`installed` 是**补丁号**，全新客户端是 0。
-	check(Boot.decide(good, 0, 0, 200)["act"] == "skip",
-		"补丁号 = 我的基线号 → 那点东西已经烧在包里了，不装")
-	check(Boot.decide(good, 0, 0, 300)["act"] == "skip",
-		"补丁比我的基线还老 → 不装（不然新客户端会被旧补丁盖回去）")
+	## 这几条要真走到 `build <= base` 那一行，manifest 的 min_base 不能比基线老 —— 拿 good（min_base 100）
+	## 测的话，会先被下面 12-14 那条「照更老的基线打的 → 不装」拦掉，删了 `build <= base` 也照样绿
+	## （12-14 复核查出来的）。所以用「没写 min_base」和「min_base = 我的基线」两种
+	var no_min: Dictionary = good.duplicate()
+	no_min.erase("min_base")
+	var at_200: Dictionary = good.duplicate()
+	at_200["min_base"] = 200
+	var at_300: Dictionary = good.duplicate()
+	at_300["min_base"] = 300
+	check(Boot.decide(at_200, 0, 0, 200)["act"] == "skip" and Boot.decide(no_min, 0, 0, 200)["act"] == "skip",
+		"补丁号 = 我的基线号 → 那点东西已经烧在包里了，不装（min_base = 基线 / 没写 min_base 两种）")
+	check(Boot.decide(at_300, 0, 0, 300)["act"] == "skip" and Boot.decide(no_min, 0, 0, 300)["act"] == "skip",
+		"补丁比我的基线还老 → 不装（不然新客户端会被旧补丁盖回去；min_base = 基线 / 没写 min_base 两种）")
 	var same_base: Dictionary = good.duplicate()
 	same_base["min_base"] = 150
 	check(Boot.decide(same_base, 0, 0, 150)["act"] == "install",
@@ -5861,8 +5870,6 @@ func t_hot_patch() -> void:
 	## 把旧树的文件盖到新包上。新旧两代的 manifest 本来分开放（R2 / 旧服务器），这一条防的是哪天放错地方
 	check(Boot.decide(good, 0, 0, 150)["act"] == "skip",
 		"补丁是照更老的基线打的（min_base 100 < 我的 150）→ 不装，哪怕补丁号比我的基线大")
-	var no_min: Dictionary = good.duplicate()
-	no_min.erase("min_base")
 	check(Boot.decide(no_min, 0, 0, 150)["act"] == "install",
 		"manifest 没写 min_base（读不出）→ 照旧放行（同「基线读不出放行」的理由）")
 
@@ -5936,7 +5943,8 @@ func t_hot_patch() -> void:
 	var base_re := RegEx.create_from_string("^const UPDATE_BASE := \"(https://[^\"]+/)\"$")
 	var base_hits: Array = []
 	for line in FileAccess.get_file_as_string("res://scripts/boot.gd").split("\n"):
-		var hit := base_re.search(line.strip_edges(false, true))
+		## 只去 \r、不去行尾空白：和三个脚本的 `tr -d '\r' | sed` 一样严，行尾多个空格脚本就读不出地址
+		var hit := base_re.search(line.trim_suffix("\r"))
 		if hit != null:
 			base_hits.append(hit.get_string(1))
 	check(base_hits == [Boot.UPDATE_BASE],

@@ -746,8 +746,10 @@ func _activate(i: int) -> void:
 				_settings = CWSettingsPage.new()
 				## 「检查更新」只给主菜单这一份（Kevin 2026-09-10）——
 				## 暂停菜单里那份不给：装完要重启才生效，重启会把正在打的这局丢掉。
-				## **必须在 add_child 之前置** —— `_ready()` 就按它决定建不建那一块
-				_settings.allow_update = true
+				## **必须在 add_child 之前置** —— `_ready()` 就按它决定建不建那一块。
+				## 网页版不给（2026-12-14）：网页从不挂补丁（boot.gd 启动就跳过），这一行查到了也只会把
+				## 桌面补丁下进浏览器存储、永远不生效；迁 R2 之后还成了跨域请求，只会报「连不上更新服务器」
+				_settings.allow_update = not OS.has_feature("web")
 				_ui.add_child(_settings)
 			_settings.open()
 		"Quit":

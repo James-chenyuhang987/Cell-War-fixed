@@ -215,7 +215,13 @@ echo
 # 私钥在 ~/.cellwar/patch_key.pem，不进仓库；没有它就发不了补丁，这是有意的。
 echo
 echo "给 manifest 签名 …"
+## 上次留下的签名先删：签名一失败（私钥读不到 / Godot 崩了）不会写新文件，退出码又被 `| tail -1`
+## 吞掉 —— 不删的话，旧签名会配着新 manifest 一起传上去，所有客户端验签失败、静默不更新
+rm -f "$OUTDIR/latest.json.sig"
 "$GODOT" --headless --path game --script res://tests/patch_key.gd -- 	sign "$PWD/$OUTDIR/latest.json" "$PWD/$OUTDIR/latest.json.sig" | tail -1
+SIGN_RC="${PIPESTATUS[0]}"
+[ "$SIGN_RC" = 0 ] && [ -s "$OUTDIR/latest.json.sig" ] \
+	|| die "manifest 签名失败（退出码 ${SIGN_RC}；私钥 ~/.cellwar/patch_key.pem 在不在？）—— manifest 还没动，线上没有变化"
 if [ "$DRY" = "1" ]; then
 	echo
 	echo "✔ 打包与签名都过了（DRY=1，**没有上传**，线上没有任何变化）"
@@ -226,7 +232,9 @@ fi
 echo
 echo "上传 manifest 与签名到 R2 …"
 bash tools/r2_upload.sh manifest "$OUTDIR/latest.json" "$OUTDIR/latest.json.sig" \
-	|| die "manifest 没传完整（见上面）。补丁包已经在 R2 上，但没有 manifest 指它，玩家收不到 —— 查清楚再重传"
+	|| die "manifest 没传完整（见上面）。⚠ 线上的 latest.json 可能已经换成新的、签名还是上一份 ——
+   那样所有客户端都会验签失败、静默不更新（新装的人连上一个补丁也收不到）。立刻重传：
+   bash tools/r2_upload.sh manifest $OUTDIR/latest.json $OUTDIR/latest.json.sig"
 
 # 回读**线上那份**，站在客户端的位置走一遍：取 boot.gd 的 MANIFEST（就是玩家请求的那个地址）、
 # 跑六条判定、按 manifest 下补丁包核 SHA-256。「文件传上去了」离「玩家会装」还差得远：
@@ -234,7 +242,7 @@ bash tools/r2_upload.sh manifest "$OUTDIR/latest.json" "$OUTDIR/latest.json.sig"
 # 所以发完自己验，别留一个「要靠人记得跑」的检查。
 echo
 echo "回读线上那份，按客户端的走法验一遍 …"
-GODOT="$GODOT" bash tools/check_feed.sh || die "线上那份客户端不认（哪一条不对看上面）。
+GODOT="$GODOT" EXPECT="$OUTDIR/latest.json" bash tools/check_feed.sh || die "线上那份客户端不认（哪一条不对看上面）。
    文件已经在 R2 上了，但玩家收不到 —— 查清楚再告诉人。"
 
 echo
