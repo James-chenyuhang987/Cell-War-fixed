@@ -103,7 +103,7 @@ var _round: Label
 var _phase: Label
 var _weighted: Label
 var _weighted_max: Label
-var _weighted_caption: Label   ## 平时写「癌性加权」，警报期换成「★ 警报 1/2」
+var _weighted_caption: Label   ## 占地预警用实时分数，正式警报用回合末的连续达标次数
 var _bar_fill: ColorRect
 var _bar_track: ColorRect   ## 胜负进度条的槽（教程局整块藏起来时跟着藏）
 var _level: Label
@@ -228,15 +228,17 @@ func refresh(m: CWMirror, q: Callable) -> void:
 		var goal: int = int(m.tune["cancer_win_weighted"])
 		_weighted.text = str(w)
 		_weighted_max.text = " / %d" % goal
-		## 定案 B（2026-09-01）：首次达标只拉警报。引擎的 cancer_win_streak > 0 就是「警报期」，
-		## 界面只负责把它显示出来（架构约定 #10），不自己数。
+		## 达到目标的三分之二就提示风险。回合内越线或回落都不能改写上次结算的连续次数。
 		var alarm: Dictionary = m.g["cancer_alarm"]
-		if int(alarm["streak"]) > 0:
-			_weighted_caption.text = "★ 警报 %d/%d" % [int(alarm["streak"]), int(alarm["hold_rounds"])]
-			_weighted_caption.add_theme_color_override("font_color", CWStyle.CANCER)
+		var streak := int(alarm["streak"])
+		var warn := m.phase != "finished" and goal > 0 and 3 * w >= 2 * goal
+		if streak > 0:
+			_weighted_caption.text = "★ 警报 %d/%d" % [streak, int(alarm["hold_rounds"])]
+		elif warn:
+			_weighted_caption.text = "癌方预警 · 还差 %d 分" % (goal - w) if w < goal else "癌方达线 · 待回合末判定"
 		else:
 			_weighted_caption.text = "癌性加权"
-			_weighted_caption.add_theme_color_override("font_color", CWStyle.TEXT_DIM)
+		_weighted_caption.add_theme_color_override("font_color", CWStyle.CANCER if streak > 0 or warn else CWStyle.TEXT_DIM)
 		_bar_fill.size.x = W * clampf(float(w) / float(goal), 0.0, 1.0)
 
 	for pid in m.players.size():
@@ -497,7 +499,7 @@ func _build(n: int) -> void:
 
 	# ② 胜负进度：一行标签 + 一条进度条
 	var y := _score_top()
-	_weighted_caption = _put(CWStyle.label("癌性加权", CWStyle.SIZE_LABEL, CWStyle.TEXT_DIM), PAD, y + 10, 100)
+	_weighted_caption = _put(CWStyle.label("癌性加权", CWStyle.SIZE_LABEL, CWStyle.TEXT_DIM), PAD, y + 10, 140)
 	_weighted_max = _put(CWStyle.label("", CWStyle.SIZE_LABEL, CWStyle.TEXT_DIM),
 		PAD, y + 10, W, HORIZONTAL_ALIGNMENT_RIGHT)
 	_weighted = _put(CWStyle.label("", CWStyle.SIZE_BODY, CWStyle.CANCER),
@@ -821,10 +823,7 @@ static func level_rules_rows(tiers: Array, level: int) -> Array:
 ## #50：悬停右上角「肿瘤 n 期」浮出的**当期**效果。**纯函数**。
 ##
 ## 固化门槛走内核算好的那一个数（`mirror.solidify_threshold()`，协议的 tune 里有这张三档表）；
-## 其余四项协议没带，读 CWData 的同一张 `_BY_STAGE` 表 —— 界面不自己推分期，表一改这儿跟着变。
-##
-## ⚠ 无氧呼吸的分期增益（PRD 环境恶化那条 II +20% / III +50%）今天引擎里还没有，
-## 所以这儿不写。哪天加了一张 `_BY_STAGE` 表，照下面的样子再补一行。
+## 其余各项协议没带，读 CWData 的同一张 `_BY_STAGE` 表，界面不自己推分期。
 static func stage_rows(stage: int, solidify: int) -> Array:
 	var s: int = clampi(stage, 0, CWData.STAGE_NAMES.size() - 1)
 	var tiles: Vector2i = CWData.EROSION_TILES_BY_STAGE[s]
@@ -838,7 +837,8 @@ static func stage_rows(stage: int, solidify: int) -> Array:
 		{ "text": "侵蚀　2/3 概率 %d 格、1/3 概率 %d 格" % [tiles.x, tiles.y], "color": CWStyle.TEXT },
 		{ "text": "固化　计数满 %s 转固化癌组织" % CWData.fmt(solidify), "color": CWStyle.TEXT },
 		{ "text": "根深蒂固　%s" % ("未生效" if rooted <= 0
-			else "每块固化每回合助推 %d 格" % rooted), "color": CWStyle.TEXT },
+			else "每个固化格随机助推最多 %d 格" % rooted), "color": CWStyle.TEXT },
+		{ "text": "无氧呼吸　连通块供能 ×%d%%" % CWData.ANAEROBIC_STAGE_MUL_BY_STAGE[s], "color": CWStyle.TEXT },
 	]
 
 

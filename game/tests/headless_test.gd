@@ -5593,11 +5593,11 @@ func t_rules_page() -> void:
 		"上限设 0 时速查页改口说「不限」，不许留着和引擎不符的数")
 	check(all.contains("上限 %d 张" % CWData.HAND_MAX)
 		and all.contains("每回合至多 %d 次" % CWData.DRAW_MAX_PER_TURN), "手牌与抽卡上限")
-	## 同上：门槛存的是十分整数（30 = 3.0），而这句说的是「几个回合」。
-	## 原先拿 solidify_threshold 直接插值，页面显示「蹲满 30 回合」而测试照样绿
-	check(all.contains("蹲满 %d 回合" % (CWData.SOLIDIFY_THRESHOLD_BY_STAGE[0] / CWData.SOLIDIFY_STEP)),
-		"固化门槛按回合数显示，不是十分整数")
-	check(not all.contains("蹲满 %d 回合" % CWData.SOLIDIFY_THRESHOLD_BY_STAGE[0]), "别再把十分整数当回合数打出来")
+	check(all.contains("固化门槛 3.0 / 2.0 / 2.0") and all.contains("计数不会自然衰减")
+		and all.contains("随机助推最多 1 / 2") and not all.contains("固化衰减"),
+		"速查按分期显示固化门槛与随机助推上限，不再承诺固定回合数")
+	check(all.contains("癌方【过载】") and all.contains("跳过 %d 轮" % tune.immune_respawn_delay),
+		"速查说明 S 阶段过载和免疫复活等待时间")
 	## 【无氧呼吸】的时机跟着旋钮走（Kevin 2026-09-05 拍板：与知识之书同口径）。2026-09-06 Kevin 改回 E 阶段统一结算 →
 	## 默认写在 E 阶段那行、玩家回合段不提它；旋钮拨成回合末（eturn=1）时那句搬到玩家回合段
 	check(all.contains("E 阶段：癌方【无氧呼吸】") and not all.contains("结算自己的【无氧呼吸】"),
@@ -7969,8 +7969,9 @@ func t_match_panel() -> void:
 			and js.contains("每邻癌 %s%%" % CWData.fmt(CWData.PROLIFERATE_BASE_BY_STAGE[st]))
 			and js.contains("每固化 +%s%%" % CWData.fmt(CWData.PROLIFERATE_SOLID_BY_STAGE[st]))
 			and js.contains("2/3 概率 %d 格、1/3 概率 %d 格" % [er.x, er.y])
-			and js.contains("计数满 %s" % CWData.fmt(CWData.SOLIDIFY_THRESHOLD_BY_STAGE[st])),
-			"%s 的五项都现算（压迫 ×%s / 增生 %s%% / 侵蚀 %d·%d / 固化 %s）"
+			and js.contains("计数满 %s" % CWData.fmt(CWData.SOLIDIFY_THRESHOLD_BY_STAGE[st]))
+			and js.contains("连通块供能 ×%d%%" % CWData.ANAEROBIC_STAGE_MUL_BY_STAGE[st]),
+			"%s 的分期效果随表变化（压迫 ×%s / 增生 %s%% / 侵蚀 %d·%d / 固化 %s）"
 			% [CWData.STAGE_NAMES[st], CWData.fmt(CWData.PRESSURE_MUL_BY_STAGE[st]),
 				CWData.fmt(CWData.PROLIFERATE_BASE_BY_STAGE[st]), er.x, er.y,
 				CWData.fmt(CWData.SOLIDIFY_THRESHOLD_BY_STAGE[st])])
@@ -8028,6 +8029,30 @@ func t_match_panel() -> void:
 	await run_setup(g)
 	p.refresh(_mirror_of(g), _query_of(g))
 	check(p._weighted_caption.text == "癌性加权", "平时标题是「癌性加权」")
+	## 用同一只面板重放分数变化。预警不依赖上一帧，重连与回放跳转也能直接还原标题。
+	var score := _mirror_of(g)
+	for sample in [[59, "癌性加权"], [60, "癌方预警 · 还差 30 分"], [89, "癌方预警 · 还差 1 分"],
+			[90, "癌方达线 · 待回合末判定"], [104, "癌方达线 · 待回合末判定"], [59, "癌性加权"]]:
+		score.g["d"]["cancer_weighted"] = sample[0]
+		p.refresh(score, _query_of(g))
+		check(p._weighted_caption.text == sample[1] and score.g["cancer_alarm"]["streak"] == 0,
+			"加权 %d 时显示「%s」，不提前计数" % sample)
+	score.tune["cancer_win_weighted"] = 100
+	score.g["d"]["cancer_weighted"] = 66
+	p.refresh(score, _query_of(g))
+	check(p._weighted_caption.text == "癌性加权", "调整目标后，66/100 还未达到三分之二")
+	score.g["d"]["cancer_weighted"] = 67
+	p.refresh(score, _query_of(g))
+	check(p._weighted_caption.text == "癌方预警 · 还差 33 分", "非整除目标在 67/100 开始预警")
+	score.g["cancer_alarm"]["streak"] = 1
+	p.refresh(score, _query_of(g))
+	check(p._weighted_caption.text == "★ 警报 1/2", "回合内跌破目标时，正式警报仍优先到结算为止")
+	score.g["cancer_alarm"]["streak"] = 0
+	p.refresh(score, _query_of(g))
+	check(p._weighted_caption.text.begins_with("癌方预警"), "回合末计数归零后按当前占地恢复预警")
+	score.phase = "finished"
+	p.refresh(score, _query_of(g))
+	check(p._weighted_caption.text == "癌性加权", "结束的对局不再提示待判定或预警")
 	## 2026-09-07 起通报不再在顶带弹气泡：抽到的事件卡以卡面进棋盘左侧的出牌列
 	## （Kevin：「右上角的提示太过拥挤」）—— 那两条摆位断言随之作废。
 	## **出牌列与机位是一起算的**：它整列必须落在棋盘可用区间的左边，一格都不许压
@@ -9918,12 +9943,25 @@ func t_codex() -> void:
 				if CWStyle.FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, CWStyle.SIZE_LABEL).x > budget:
 					wide.append(line)
 	check(wide.is_empty(), "每行都放得进正文栏宽 %d（超的：%s）" % [budget, str(wide)])
-	check(all_text.contains("（抗原记忆等级 - 1）× ") and all_text.contains(CWData.fmt(CWData.AEROBIC_LEVEL_BASE))
-			and not all_text.contains("平方"),
-		"有氧呼吸按现行公式描述（（等级 − 1）× 步长 + 基数，不再是平方式）")
-	check(all_text.contains("次方") and all_text.contains("全图") and all_text.contains("E 阶段结算【无氧呼吸】")
-		and not all_text.contains("行动回合末结算【无氧呼吸】"),
-		"无氧呼吸：现行式（块内癌组织的次方 + 全图固化）+ E 阶段统一结算")
+	check(all_text.contains("I / II / III / X 级依次获得 2.0 / 3.0 / 5.0 / 7.0") and not all_text.contains("（抗原记忆等级 - 1）"),
+		"有氧呼吸优先按等级表展示四档基础收入")
+	check(all_text.contains("E 阶段结算【无氧呼吸】，只算所在连通块") and all_text.contains("块内每格固化 0.5")
+		and all_text.contains("100% / 120% / 130%") and not all_text.contains("全图每格固化"),
+		"无氧呼吸按块计算普通与固化组织，并应用各期供能倍率")
+	check(all_text.contains("超过 10.0 时计算【过载】损失，单次最多损失 15.0") and not all_text.contains("攒多少都留得住"),
+		"癌方有过载，区分损失上限与存量上限")
+	check(all_text.contains("固化门槛依次为 3.0 / 2.0 / 2.0") and all_text.contains("计数不会自然衰减")
+		and all_text.contains("随机选相邻普通癌组织，最多 1 / 2 格") and not all_text.contains("固化与衰减"),
+		"II 期起固化门槛降低，随机助推格数有上限")
+	var custom := CWTuning.new()
+	custom.aerobic_by_level = [10, 25, 35, 80]
+	custom.solidify_threshold = [45, 35, 25]
+	custom.anaerobic_solid_bonus = 8
+	custom.overload_div = 0
+	var custom_text := str(CWCodex.chapters(null, custom))
+	check(custom_text.contains("1.0 / 2.5 / 3.5 / 8.0") and custom_text.contains("4.5 / 3.5 / 2.5")
+		and custom_text.contains("块内每格固化 0.8") and not custom_text.contains("【过载】"),
+		"知识之书随等级表、分期门槛、固化供能和过载开关变化")
 	check(not all_text.contains("占比") and not all_text.contains("最多存 0") and not all_text.contains("低保"),
 		"09-05 之前的口径（盘面占比 / 存量上限 / 低保）不再出现")
 	## 同 t_guide_script：图鉴静态、拿不到人数，四人 / 六人两档都得写。

@@ -74,17 +74,17 @@ static func sections(tune: CWTuning = null) -> Array:
 	## 【无氧呼吸】写在它实际发生的那一段（旋钮 anaerobic_on_turn_end：各癌细胞回合末 / E 阶段统一），
 	## 与知识之书同一条纪律（Kevin 2026-09-05 拍板改）。回合末那句自己占一行——并进「玩家回合」会超栏宽
 	var round_lines: Array = [
-		"S 阶段：复活 → 免疫方【有氧呼吸】收入",
+		"S 阶段：复活 → 免疫方【有氧呼吸】" + (" → 癌方【过载】" if tune.overload_div > 0 else ""),
 		"玩家回合：按顺序行动，可连续行动到「结束回合」"]
 	if tune.anaerobic_on_turn_end:
 		round_lines.append("癌细胞每次「结束回合」时结算自己的【无氧呼吸】")
-		round_lines.append("E 阶段：增殖/侵蚀/压迫 → 固化衰减 → 判胜负")
+		round_lines.append("E 阶段：压迫/增生/侵蚀 → 固化 → 判胜负")
 	else:
-		round_lines.append("E 阶段：癌方【无氧呼吸】→ 增殖/侵蚀/压迫 → 固化衰减 → 判胜负")
+		round_lines.append("E 阶段：癌方【无氧呼吸】→ 压迫/增生/侵蚀 → 固化 → 判胜负")
 	## 环境恶化（PRD 2026-09-11）：分期改的是压迫/增生/侵蚀/固化门槛的数，速查页得写；门槛跟旋钮走
 	round_lines.append("第 6 / 11 回合起肿瘤 II / III 期：压迫 ×1.5 / ×2、增生与侵蚀加重")
-	round_lines.append("III 期固化门槛 %s；II 期起固化格每回合给邻格加 1.0 固化计数"
-		% CWData.fmt(int(tune.solidify_threshold[2])))
+	round_lines.append("I / II / III 期固化门槛 %s / %s / %s，计数不会自然衰减" % [
+		CWData.fmt(tune.solidify_threshold[0]), CWData.fmt(tune.solidify_threshold[1]), CWData.fmt(tune.solidify_threshold[2])])
 	return [
 		{ "title": "怎么赢", "lines": win },
 		{ "title": "一个世界回合", "lines": round_lines },
@@ -113,15 +113,13 @@ static func sections(tune: CWTuning = null) -> Array:
 		] },
 		{ "title": "能量即生命", "lines": [
 			"能量归零死亡；支付费用不能让能量降到 0",
-			"免疫死亡下个 S 阶段在骨髓复活；癌死亡需固化据点才能复活",
+			("免疫死亡后跳过 %d 轮才可在骨髓复活" % tune.immune_respawn_delay
+				if tune.immune_respawn_delay >= 0 else "免疫死亡后无法复活") + "，癌方复活需固化据点",
 		] },
 		{ "title": "固化癌组织", "lines": [
-			## ⚠ 门槛存的是**十分整数**（30 = 3.0），而这句话说的是「几个回合」——
-			## 一回合停留加 `SOLIDIFY_STEP`（10），所以要除一下。
-			## 直接打门槛会变成「蹲满 30 回合」，而玩家正是照这一页学规则的
-			## （2026-09-01 连同格子详情那处一起发现）
-			"癌细胞停在癌组织上蹲满 %d 回合 → 固化（复活据点+高供能）" \
-				% (int(tune.solidify_threshold[0]) / CWData.SOLIDIFY_STEP),
+			"回合末癌细胞停留使可固化的普通癌组织计数增加 %s" % CWData.fmt(CWData.SOLIDIFY_STEP),
+			"II / III 期每格固化随机助推最多 %d / %d 个相邻普通癌格" % [
+				CWData.ROOTED_BY_STAGE[1], CWData.ROOTED_BY_STAGE[2]],
 			"固化格不可净化，免疫要先用 T 细胞【裂解】破除",
 		] },
 		{ "title": "卡牌", "lines": [

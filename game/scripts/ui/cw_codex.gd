@@ -745,12 +745,19 @@ static func _mark_locked(all: Array, unlocked: Variant) -> Array:
 ## 按旋钮现值拼，关掉的机制整句消失 —— 和规则速查页同一条纪律：图鉴里不许出现和引擎不符的数
 ## （2026-09-05 按当日落地的九条规则逐条核对过，见开发日志）。点阵字库没有 √ ≥ − 这类符号，
 ## 公式一律写成汉字（「平方根」）和 ASCII 的 - / ×。
-static func chapters(unlocked: Variant = null) -> Array:
-	var tune := CWTuning.new()
+static func chapters(unlocked: Variant = null, tune: CWTuning = null) -> Array:
+	if tune == null:
+		tune = CWTuning.new()
 	var lv: Array = CWData.LEVEL_NAMES
-	## 【S-有氧呼吸】现行等级式：基数 + 等级 × 步长（-1 = 基数按人数分档）；0 = 退回旧的盘面公式
+	## 与结算顺序一致：等级表优先，只有空表才回退到线性或盘面公式。
 	var aerobic: Array = []
-	if tune.aerobic_level_base != 0:
+	if not tune.aerobic_by_level.is_empty():
+		var incomes: Array[String] = []
+		for i in lv.size():
+			incomes.append(CWData.fmt(tune.aerobic_by_level[mini(i, tune.aerobic_by_level.size() - 1)]))
+		aerobic.append("S 阶段【有氧呼吸】每个免疫细胞按 %s 级依次获得 %s 基础能量。" % [
+			" / ".join(lv), " / ".join(incomes)])
+	elif tune.aerobic_level_base != 0:
 		aerobic.append("每个世界回合 S 阶段【有氧呼吸】，每个免疫细胞各拿一份：")
 		## PRD 2026-09-09 云端版改回线性：(等级系数 − 1) × 步长 + 基数
 		aerobic.append("（抗原记忆等级 - 1）× %s + 基数，等级 I/II/III/X 记 1/2/3/4。"
@@ -776,10 +783,9 @@ static func chapters(unlocked: Variant = null) -> Array:
 		aerobic.append("每个免疫细胞各拿一份。")
 	if tune.aerobic_floor > 0:
 		aerobic.append("每人至少拿 %s（低保）。" % CWData.fmt(tune.aerobic_floor))
-	## 【E-无氧呼吸】：开方公式（0 = 退回线性求和）；时机看 anaerobic_on_turn_end（各癌细胞回合末 / E 阶段）
+	## 普通和固化组织都只计入本连通块，先算整块供能，再分给块内癌细胞。
 	var when := "每个癌细胞在自己的行动回合末" if tune.anaerobic_on_turn_end else "每个世界回合 E 阶段"
-	var split := "，块内癌细胞均分。" if tune.anaerobic_split else "。"
-	var anaerobic: Array = [when + "结算【无氧呼吸】："]
+	var anaerobic: Array = [when + "结算【无氧呼吸】，只算所在连通块的供能。"]
 	if tune.anaerobic_block_coef != 0:
 		## 系数与指数都可能按人数分档（-1：系数 Kevin 2026-09-07、指数 PRD 2026-09-12）——
 		## 同有氧基数那条的写法：把每档都列出来，别只写一个数骗人
@@ -792,37 +798,46 @@ static func chapters(unlocked: Variant = null) -> Array:
 				var e: int = tune.anaerobic_block_exp if tune.anaerobic_block_exp > 0 else CWData.anaerobic_block_exp(n)
 				var k: int = tune.anaerobic_block_coef if tune.anaerobic_block_coef > 0 else CWData.anaerobic_block_coef(n)
 				cs.append("%d 人 %.2f / %s" % [n, e / 100.0, CWData.fmt(k)])
-			anaerobic.append("块内癌组织个数的 指数 次方 × 系数，再加全图每格固化 %s" % CWData.fmt(tune.anaerobic_solid_bonus) + split)
+			anaerobic.append("普通癌组织格数的指数次方 × 系数，再加块内每格固化 %s。" % CWData.fmt(tune.anaerobic_solid_bonus))
 			anaerobic.append("指数 / 系数按人数：" + "，".join(cs) + "。")
 		else:
-			anaerobic.append("块内癌组织个数的 %.2f 次方 × %s，再加全图每格固化 %s" % [
+			anaerobic.append("普通癌组织格数的 %.2f 次方 × %s，再加块内每格固化 %s。" % [
 				tune.anaerobic_block_exp / 100.0, CWData.fmt(tune.anaerobic_block_coef),
-				CWData.fmt(tune.anaerobic_solid_bonus)] + split)
-		## 人数系数 k（PRD 2026-09-14，issue #43）：乘在整条分式上，排在下限之前
-		var ks: Array[String] = []
-		for i in CWData.ANAEROBIC_CELLS_K.size():
-			ks.append("%d 个 %d%%" % [i + 1, CWData.ANAEROBIC_CELLS_K[i]])
-		anaerobic.append("再乘人数系数：块内活着 " + "、".join(ks) + "。")
-		if tune.anaerobic_floor > 0:
-			anaerobic.append("每个癌细胞至少拿 %s（下限）。" % CWData.fmt(tune.anaerobic_floor))
-		anaerobic.append("铺地的边际收益很平，固化则是全场一起吃 —— 攒固化比摊大饼划算。")
+				CWData.fmt(tune.anaerobic_solid_bonus)])
 	else:
-		anaerobic.append("所在连通块每格癌组织 %s、每格固化 %s" % [
-			CWData.fmt(tune.anaerobic_per_cancer), CWData.fmt(tune.anaerobic_per_solid)] + split)
-		anaerobic.append("癌组织铺得越开，进账越多。")
+		anaerobic.append("块内每格普通癌组织 %s、每格固化 %s。" % [
+			CWData.fmt(tune.anaerobic_per_cancer), CWData.fmt(tune.anaerobic_per_solid)])
+	anaerobic.append("整块供能按肿瘤 I / II / III 期分别乘 %d%% / %d%% / %d%%。" % CWData.ANAEROBIC_STAGE_MUL_BY_STAGE)
+	var ks: Array[String] = []
+	for i in CWData.ANAEROBIC_CELLS_K.size():
+		ks.append("%d 个 %d%%" % [i + 1, CWData.ANAEROBIC_CELLS_K[i]])
+	anaerobic.append("再按块内存活癌细胞数乘系数，" + "、".join(ks) + "。")
+	var split := "由块内存活癌细胞均分。" if tune.anaerobic_split else "块内存活癌细胞各得一份。"
+	if tune.anaerobic_floor > 0:
+		split += "每个癌细胞至少获得 %s 能量。" % CWData.fmt(tune.anaerobic_floor)
+	anaerobic.append(split)
 	## 能量存量上限：0 = 不封（团队 2026-09-05 取消了 15.0 的封顶）
-	var energy: Array = ["免疫细胞开局 %s 能量，癌细胞开局 %s 能量。" % [
-		CWData.fmt(tune.init_energy_immune), CWData.fmt(tune.init_energy_cancer)]]
+	var initial := "免疫细胞开局 %s 能量，癌细胞开局 %s 能量。" % [
+		CWData.fmt(tune.init_energy_immune), CWData.fmt(tune.init_energy_cancer)]
 	if tune.energy_cap > 0:
-		energy.append("每格账户最多存 %s，多出的部分在世界回合末消失。" % CWData.fmt(tune.energy_cap))
+		initial += "每个细胞最多存 %s 能量。" % CWData.fmt(tune.energy_cap)
 	else:
-		energy.append("能量没有存量上限，攒多少都留得住。")
+		initial += "能量没有固定存量上限。"
+	var energy: Array = [initial]
+	var s_end := "随后免疫细胞结算【有氧呼吸】。"
+	if tune.overload_div > 0:
+		var overload := "S 阶段癌细胞能量超过 %s 时计算【过载】损失" % CWData.fmt(tune.overload_threshold)
+		if tune.overload_cap > 0:
+			overload += "，单次最多损失 %s" % CWData.fmt(tune.overload_cap)
+		energy.append(overload + "。")
+		s_end += "最后癌细胞结算【过载】。"
 	## 癌方占地胜：达标后要不要连续几个回合末都达标（默认 2：首次达标只是警报）
 	var cancer_win: Array = ["让「癌组织 + 2 × 固化癌组织」的加权占地达到 %d，" % tune.cancer_win_weighted]
 	if tune.cancer_win_hold_rounds > 1:
 		cancer_win.append("且连续 %d 个世界回合末都达标（首次达标只是警报）。" % tune.cancer_win_hold_rounds)
 	else:
 		cancer_win.append("E 阶段结算时立即获胜。")
+	cancer_win.append("占地达到目标的三分之二时，右栏提前预警。只在回合末计数，未达标则归零。")
 	## 攻击判定里随旋钮出没的两句
 	var fail_line := "1-2 无效：弹回原格（费用不退）"
 	if tune.counter_dmg_on_fail > 0:
@@ -836,7 +851,7 @@ static func chapters(unlocked: Variant = null) -> Array:
 	var turn_lines: Array = [
 		"按行动顺序轮流行动，每个人可以连续行动多次，",
 		"直到自己按下「结束回合」。右侧竖条标明回合数与轮到谁。"]
-	var e_phase := "微环境压迫、增生、侵蚀、"
+	var e_phase := "依次结算微环境压迫、增生、侵蚀和固化。"
 	if tune.anaerobic_on_turn_end:
 		turn_lines.append("癌细胞按下「结束回合」那一刻，结算自己的【无氧呼吸】。")
 	else:
@@ -864,7 +879,6 @@ static func chapters(unlocked: Variant = null) -> Array:
 	var jump_limit := ""
 	if tune.metastasis_max_per_round > 0:
 		jump_limit = "（每世界回合最多 %d 次）" % tune.metastasis_max_per_round
-	var solid_rounds: int = int(tune.solidify_threshold[0]) / CWData.SOLIDIFY_STEP
 	return _mark_locked([
 		{ "title": "目标与胜负", "entries": [
 			{ "id": "goal/what", "t": "你要做什么", "b": [
@@ -879,7 +893,7 @@ static func chapters(unlocked: Variant = null) -> Array:
 			{ "id": "goal/cancer_win", "t": "癌方怎么赢", "b": cancer_win },
 			{ "id": "goal/round_limit", "t": "回合打满怎么办", "b": [
 				"最多 %d 个世界回合。" % tune.limit_round,
-				"到点后癌性组织达到 %d 格判癌方胜，否则免疫胜。" % tune.limit_cancerous,
+				"若仍未分胜负，普通和固化癌组织各算 1 格，合计达到 %d 格判癌方胜，否则免疫胜。" % tune.limit_cancerous,
 			] },
 		] },
 		{ "title": "棋盘与地形", "entries": [
@@ -893,8 +907,8 @@ static func chapters(unlocked: Variant = null) -> Array:
 				"癌细胞走进健康组织会把它定殖成癌组织。",
 			] },
 			{ "id": "board/cancer", "t": "癌组织", "b": [
-				"红色，癌方的地盘。癌细胞在上面蹲满 %d 个世界回合，" % solid_rounds,
-				"这一格就变成固化癌组织。",
+				"世界回合末，癌细胞停留的可固化普通癌组织增加 %s 固化计数。" % CWData.fmt(CWData.SOLIDIFY_STEP),
+				"计数不会自然衰减，达到当期门槛就转为固化癌组织。",
 			] },
 			{ "id": "board/solid", "t": "固化癌组织", "b": [
 				"更深一档的癌组织，是癌方复活据点、加权占地记 2 分。",
@@ -908,8 +922,7 @@ static func chapters(unlocked: Variant = null) -> Array:
 		] },
 		{ "title": "能量与费用", "entries": [
 			{ "id": "energy/life", "t": "能量就是生命", "b": [
-				"所有行动都要花能量，能量归零即死亡。",
-				"支付费用不能让能量降到 0，总要留一点底。",
+				"移动、抽卡等行动会花费能量。支付费用必须留有余量，能量归零即死亡。",
 			] },
 			{ "id": "energy/init", "t": "初始与上限", "b": energy },
 			{ "id": "energy/aerobic", "t": "免疫的收入", "b": aerobic },
@@ -923,19 +936,23 @@ static func chapters(unlocked: Variant = null) -> Array:
 		{ "title": "一个世界回合", "entries": [
 			{ "id": "round/s_phase", "t": "S 阶段", "b": [
 				"先按顺序结算特殊组织产出、血管传送，",
-				"再轮到复活（免疫在骨髓、癌方在固化组织），",
-				"最后免疫结算【有氧呼吸】收入。",
+				"再轮到复活（免疫在骨髓、癌方依托固化组织）。",
+				s_end,
 			] },
 			{ "id": "round/turn", "t": "玩家回合", "b": turn_lines },
 			{ "id": "round/e_phase", "t": "E 阶段", "b": [
 				e_phase,
-				"固化与衰减依次发生，最后统一判定胜负。",
+				"最后统一判定胜负。",
 			] },
 			{ "id": "round/stage", "t": "环境恶化", "b": [
 				"第 6 回合起肿瘤 II 期、第 11 回合起 III 期：",
-				"压迫 ×1.5 / ×2，增生与侵蚀更凶；",
-				"II 期起固化格每回合再给相邻癌组织加 1.0 固化计数，",
-				"III 期固化门槛降到 %s。" % CWData.fmt(int(tune.solidify_threshold[2])),
+				"压迫分别为原来的 %s / %s 倍，增生与侵蚀加重。" % [
+					CWData.fmt(CWData.PRESSURE_MUL_BY_STAGE[1]), CWData.fmt(CWData.PRESSURE_MUL_BY_STAGE[2])],
+				"I / II / III 期固化门槛依次为 %s / %s / %s。" % [
+					CWData.fmt(tune.solidify_threshold[0]), CWData.fmt(tune.solidify_threshold[1]), CWData.fmt(tune.solidify_threshold[2])],
+				"II / III 期每个固化格每回合随机选相邻普通癌组织，最多 %d / %d 格，" % [
+					CWData.ROOTED_BY_STAGE[1], CWData.ROOTED_BY_STAGE[2]],
+				"每个可固化的选中格增加 %s 固化计数。" % CWData.fmt(CWData.SOLIDIFY_STEP),
 			] },
 			{ "id": "round/count", "t": "回合计数", "b": [
 				"越往后局势越不受控制，别把决战拖到太晚。",
